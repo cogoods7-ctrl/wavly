@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: data: file:; connect-src 'self' blob: data:;">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wavly</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <!-- Top bar -->
+  <header id="topbar">
+    <div class="brand" title="Wavly">
+      <img src="assets/logo.svg" alt="" class="brand-logo">
+      <span class="brand-name">Wavly</span>
+    </div>
+    <div class="menu-wrap no-drag">
+      <button class="tb-btn" id="btnFile" data-tip="File menu"><span data-icon="menu"></span>File</button>
+    </div>
+    <div class="tb-group no-drag">
+      <button class="tb-btn" id="btnOpen" data-tip="Open a song or project (Ctrl+O)"><span data-icon="folder"></span>Open</button>
+      <button class="tb-btn" id="btnSave" data-tip="Save project (Ctrl+S)"><span data-icon="save"></span>Save</button>
+      <button class="tb-btn accent" id="btnExport" data-tip="Export as MP3 or WAV (Ctrl+E)"><span data-icon="download"></span>Export</button>
+    </div>
+    <div class="tb-sep"></div>
+    <div class="tb-group no-drag">
+      <button class="tb-icon" id="btnUndo" data-tip="Undo (Ctrl+Z)"><span data-icon="undo"></span></button>
+      <button class="tb-icon" id="btnRedo" data-tip="Redo (Ctrl+Y)"><span data-icon="redo"></span></button>
+    </div>
+    <div class="project-name no-drag">
+      <input id="projName" spellcheck="false" value="Untitled" data-tip="Project name — click to rename">
+      <span id="dirtyDot" class="dirty-dot" hidden></span>
+    </div>
+    <div class="mode-switch no-drag" role="tablist">
+      <button class="mode-btn active" data-mode="editor"><span data-icon="wave"></span>Editor</button>
+      <button class="mode-btn" data-mode="show"><span data-icon="list"></span>Show Mode</button>
+    </div>
+    <div class="tb-spacer"></div>
+    <div class="tb-group no-drag">
+      <button class="tb-icon" id="btnTour" data-tip="Take the guided tour"><span data-icon="compass"></span></button>
+      <button class="tb-icon" id="btnSettings" data-tip="Settings"><span data-icon="gear"></span></button>
+    </div>
+    <div class="winctl-space"></div>
+  </header>
+
+  <!-- Editor -->
+  <main id="editor">
+    <section id="workspace">
+      <div id="editbar">
+        <div class="eb-group">
+          <button class="eb-btn" id="btnCut" data-tip="Cut selection (Ctrl+X)"><span data-icon="scissors"></span></button>
+          <button class="eb-btn" id="btnCopy" data-tip="Copy selection (Ctrl+C)"><span data-icon="copy"></span></button>
+          <button class="eb-btn" id="btnPaste" data-tip="Paste at playhead (Ctrl+V)"><span data-icon="paste"></span></button>
+          <button class="eb-btn" id="btnDelete" data-tip="Delete selection — closes the gap (Del)"><span data-icon="trash"></span></button>
+          <button class="eb-btn" id="btnSplit" data-tip="Split at playhead (S)"><span data-icon="split"></span></button>
+          <button class="eb-btn" id="btnCrop" data-tip="Keep only the selection (crop)"><span data-icon="crop"></span></button>
+          <button class="eb-btn" id="btnSilence" data-tip="Insert silence at playhead"><span data-icon="pause"></span></button>
+        </div>
+        <div class="eb-sep"></div>
+        <div class="eb-group">
+          <button class="eb-toggle" id="tgSnap" data-tip="Snap edits to the beat"><span data-icon="magnet"></span>Snap</button>
+          <button class="eb-toggle" id="tgCounts" data-tip="Show 8-counts on the timeline"><span data-icon="grid"></span>8-counts</button>
+          <button class="eb-toggle" id="tgEnv" data-tip="Draw volume lines: click to add points, drag to move, double-click to remove"><span data-icon="env"></span>Volume line</button>
+        </div>
+        <div class="eb-sep"></div>
+        <div class="bpm-box" data-tip="Tempo of the song. Click to detect again.">
+          <button id="btnBpm" class="bpm-btn"><span class="bpm-val" id="bpmVal">— </span><span class="bpm-unit">BPM</span></button>
+        </div>
+        <div class="eb-spacer"></div>
+        <div id="selInfo" class="sel-info">No selection</div>
+        <div class="eb-group">
+          <button class="eb-btn" id="btnZoomOut" data-tip="Zoom out (−)"><span data-icon="zoomOut"></span></button>
+          <button class="eb-btn" id="btnZoomFit" data-tip="Fit song to window"><span data-icon="fit"></span></button>
+          <button class="eb-btn" id="btnZoomIn" data-tip="Zoom in (+)"><span data-icon="zoomIn"></span></button>
+        </div>
+      </div>
+      <div id="timelineWrap">
+        <div id="corner">
+          <button class="add-track" id="btnAddSong" data-tip="Add another song as a new track"><span data-icon="plus"></span>Add song</button>
+        </div>
+        <div id="overviewWrap"><canvas id="overview"></canvas></div>
+        <div id="rulerSide"></div>
+        <div id="rulerWrap"><canvas id="ruler"></canvas></div>
+        <div id="lanesScroll">
+          <div id="headers"></div>
+          <div id="lanesBox"><canvas id="lanes"></canvas></div>
+        </div>
+        <div id="dropzone" class="dropzone">
+          <div class="dz-inner">
+            <img src="assets/logo.svg" class="dz-logo" alt="">
+            <h1>Let’s edit some music</h1>
+            <p>Drag a song here, or open one from your computer.<br>MP3, WAV, M4A, FLAC and OGG all work.</p>
+            <div class="dz-actions">
+              <button class="btn primary big" id="dzOpen"><span data-icon="folder"></span>Open a song</button>
+              <button class="btn ghost big" id="dzTour"><span data-icon="compass"></span>Show me around</button>
+            </div>
+            <div class="dz-tips">
+              <div><b>Tell Wavly what to do</b><span>Type things like “cut to 2:25 and make it sound good” in the Assistant.</span></div>
+              <div><b>See the 8-counts</b><span>Wavly finds the beat and labels every 5-6-7-8.</span></div>
+              <div><b>Run the recital</b><span>Show Mode plays your whole show in order with set gaps.</span></div>
+            </div>
+          </div>
+        </div>
+        <div id="dragHint" class="drag-hint" hidden><div>Drop to add your song</div></div>
+      </div>
+    </section>
+
+    <aside id="side">
+      <nav id="sideTabs">
+        <button class="st-btn active" data-tab="assistant"><span data-icon="spark"></span>Assistant</button>
+        <button class="st-btn" data-tab="effects"><span data-icon="sliders"></span>Effects</button>
+        <button class="st-btn" data-tab="history"><span data-icon="history"></span>History</button>
+        <button class="st-btn" data-tab="help"><span data-icon="help"></span>Help</button>
+      </nav>
+      <div class="tab-pane active" id="tab-assistant">
+        <div id="chat"></div>
+        <div id="chips"></div>
+        <div class="composer">
+          <div class="applies" id="appliesTo"></div>
+          <div class="composer-box">
+            <textarea id="prompt" rows="2" placeholder="Tell Wavly what to do… e.g. “Cut to 2:25 and make it sound good”"></textarea>
+            <button id="send" class="send-btn" data-tip="Do it (Enter)"><span data-icon="send"></span></button>
+          </div>
+        </div>
+      </div>
+      <div class="tab-pane" id="tab-effects"><div class="fx-scroll" id="fxList"></div></div>
+      <div class="tab-pane" id="tab-history"><div class="hist-scroll"><div id="histList"></div></div></div>
+      <div class="tab-pane" id="tab-help"><div class="help-scroll" id="helpPane"></div></div>
+    </aside>
+  </main>
+
+  <!-- Show Mode -->
+  <main id="show" hidden>
+    <div class="show-left">
+      <div class="show-head">
+        <div>
+          <h2>Show Mode</h2>
+          <p class="muted">Line up every song in your recital. Press play and Wavly runs the show — with the gap you choose between songs.</p>
+        </div>
+        <div class="show-head-actions">
+          <button class="btn" id="showAdd"><span data-icon="plus"></span>Add songs</button>
+          <button class="btn ghost" id="showPrint"><span data-icon="print"></span>Cue sheet</button>
+          <button class="btn ghost" id="showClear"><span data-icon="trash"></span>Clear</button>
+        </div>
+      </div>
+      <div class="show-list-head"><span>#</span><span>Song</span><span>Class / dance</span><span>Length</span><span>Gap after</span><span></span></div>
+      <div id="showList"></div>
+      <div id="showEmpty" class="show-empty">
+        <span data-icon="list"></span>
+        <p>No songs yet. Click <b>Add songs</b> to choose your recital music, then drag to reorder.</p>
+      </div>
+      <div class="show-total" id="showTotal"></div>
+    </div>
+    <div class="show-right">
+      <div class="now-card">
+        <div class="now-label" id="nowLabel">Ready</div>
+        <div class="now-title" id="nowTitle">—</div>
+        <div class="now-class" id="nowClass"></div>
+        <div class="now-progress"><div id="nowBar"></div></div>
+        <div class="now-times"><span id="nowPos">0:00</span><span id="nowLeft">−0:00</span></div>
+        <div class="now-controls">
+          <button class="round" id="showPrev" data-tip="Previous song"><span data-icon="prev"></span></button>
+          <button class="round big" id="showPlay" data-tip="Play / pause (Space)"><span data-icon="play"></span></button>
+          <button class="round" id="showNext" data-tip="Skip to next song"><span data-icon="next"></span></button>
+          <button class="round" id="showStop" data-tip="Stop with a 2-second fade"><span data-icon="stop"></span></button>
+        </div>
+        <label class="check"><input type="checkbox" id="showAuto" checked> Auto-advance to the next song</label>
+      </div>
+      <div class="next-card">
+        <div class="now-label">Up next</div>
+        <div class="next-title" id="nextTitle">—</div>
+        <div class="next-count" id="nextCount"></div>
+      </div>
+    </div>
+  </main>
+
+  <!-- Transport -->
+  <footer id="transport">
+    <div class="tr-group">
+      <button class="tr-btn" id="trStart" data-tip="Back to start (Home)"><span data-icon="prev"></span></button>
+      <button class="tr-play" id="trPlay" data-tip="Play / pause (Space)"><span data-icon="play"></span></button>
+      <button class="tr-btn" id="trStop" data-tip="Stop"><span data-icon="stop"></span></button>
+      <button class="tr-btn toggle" id="trLoop" data-tip="Loop the selected part for practice (L)"><span data-icon="loop"></span></button>
+      <button class="tr-btn rec" id="trRec" data-tip="Record a voice-over from the microphone"><span data-icon="mic"></span></button>
+    </div>
+    <div class="time-box">
+      <div class="time-now" id="timeNow">0:00.00</div>
+      <div class="time-total">/ <span id="timeTotal">0:00.00</span></div>
+      <div class="time-count" id="timeCount" data-tip="Current count of the 8-count"></div>
+    </div>
+    <div class="tr-spacer"></div>
+    <div class="tr-field" data-tip="Practice speed — plays slower or faster without changing the key. Doesn’t change the song.">
+      <span data-icon="gauge"></span>
+      <select id="speedSel">
+        <option value="0.5">50%</option><option value="0.6">60%</option><option value="0.7">70%</option><option value="0.75">75%</option>
+        <option value="0.8">80%</option><option value="0.85">85%</option><option value="0.9">90%</option><option value="0.95">95%</option>
+        <option value="1" selected>100% speed</option><option value="1.05">105%</option><option value="1.1">110%</option><option value="1.15">115%</option>
+        <option value="1.2">120%</option><option value="1.25">125%</option><option value="1.5">150%</option>
+      </select>
+    </div>
+    <div class="tr-field vol" data-tip="Playback volume">
+      <span data-icon="volume"></span>
+      <input type="range" id="volume" min="0" max="1.5" step="0.01" value="1">
+    </div>
+    <div class="meter"><div id="meterBar"></div></div>
+  </footer>
+</div>
+
+<div id="menu" class="menu" hidden></div>
+<div id="ctxmenu" class="menu" hidden></div>
+<div id="modalRoot"></div>
+<div id="busy" hidden><div class="busy-card"><div class="spinner"></div><div id="busyMsg">Working…</div></div></div>
+<div id="toasts"></div>
+<div id="tip" hidden></div>
+<div id="tour" hidden><div class="tour-hole"></div><div class="tour-card"></div></div>
+<input type="file" id="fileInput" accept="audio/*,.wavly" multiple hidden>
+
+<script src="vendor/lame.min.js"></script>
+<script src="js/icons.js"></script>
+<script src="js/dsp.js"></script>
+<script src="js/analysis.js"></script>
+<script src="js/project.js"></script>
+<script src="js/ops.js"></script>
+<script src="js/ai.js"></script>
+<script src="js/timeline.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/show.js"></script>
+</body>
+</html>

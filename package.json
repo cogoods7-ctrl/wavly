@@ -1,0 +1,70 @@
+{
+  "name": "wavly",
+  "productName": "Wavly",
+  "version": "1.0.0",
+  "description": "Wavly - the AI music editor built for dance studios",
+  "main": "main.js",
+  "author": "Wavly",
+  "license": "UNLICENSED",
+  "homepage": "https://github.com/cogoods7-ctrl/wavly",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis --x64",
+    "pack": "electron-builder --win --x64 --dir",
+    "installer": "makensis build/installer.nsi"
+  },
+  "build": {
+    "appId": "com.wavly.app",
+    "productName": "Wavly",
+    "copyright": "Copyright \u00a9 2026 Wavly",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**/*",
+      "package.json"
+    ],
+    "fileAssociations": [
+      {
+        "ext": "wavly",
+        "name": "Wavly Project",
+        "description": "Wavly Project",
+        "icon": "build/icon.ico"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "Wavly-Setup.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Wavly",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "artifactName": "Wavly-Setup.exe"
+    }
+  },
+  "devDependencies": {
+    "electron": "^39.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cogoods7-ctrl/wavly.git"
+  }
+}
