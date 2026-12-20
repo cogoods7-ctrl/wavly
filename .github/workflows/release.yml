@@ -1,0 +1,58 @@
+name: Build Windows installer
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build the Wavly app
+        run: npx electron-builder --win --x64 --dir
+
+      - name: Make sure NSIS is available
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            if (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") {
+              "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Append
+            } else {
+              choco install nsis -y --no-progress
+              "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Append
+            }
+          }
+
+      - name: Build installer
+        run: makensis build/installer.nsi
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Wavly-Setup
+          path: dist/Wavly-Setup.exe
+
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Wavly-Setup.exe
+          name: Wavly ${{ github.ref_name }}
+          body: |
+            Download **Wavly-Setup.exe** below and double-click it to install.
+
+            Windows may show "Windows protected your PC" the first time. Click **More info**, then **Run anyway**. This appears for new apps that aren't code-signed yet.
