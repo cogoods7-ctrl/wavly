@@ -23,7 +23,7 @@ jobs:
         run: npm ci
 
       - name: Build the Wavly app
-        run: npx electron-builder --win --x64 --dir
+        run: npx electron-builder --win --x64 --dir --publish never
 
       - name: Make sure NSIS is available
         shell: pwsh
@@ -55,4 +55,4 @@ jobs:
           body: |
             Download **Wavly-Setup.exe** below and double-click it to install.
 
-            Windows may show "Windows protected your PC" the first time. Click **More info**, then **Run anyway**. This appears for new apps that aren't code-signed yet.
+            Windows may show “Windows protected your PC” the first time — click **More info → Run anyway**. This appears for new apps that aren’t code-signed yet.
