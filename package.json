@@ -1,7 +1,7 @@
 {
   "name": "wavly",
   "productName": "Wavly",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Wavly - the AI music editor built for dance studios",
   "main": "main.js",
   "author": "Wavly",
@@ -10,13 +10,13 @@
   "scripts": {
     "start": "electron .",
     "dist": "electron-builder --win nsis --x64",
-    "pack": "electron-builder --win --x64 --dir",
+    "pack": "electron-builder --win --x64 --dir --publish never",
     "installer": "makensis build/installer.nsi"
   },
   "build": {
     "appId": "com.wavly.app",
     "productName": "Wavly",
-    "copyright": "Copyright \u00a9 2026 Wavly",
+    "copyright": "Copyright © 2026 Wavly",
     "directories": {
       "output": "dist",
       "buildResources": "build"

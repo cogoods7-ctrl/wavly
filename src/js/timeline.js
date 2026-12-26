@@ -61,10 +61,8 @@ const t2x = t => (t - T.view.start) * T.view.pps;
 T.x2t = x2t; T.t2x = t2x;
 function snapT(t, px = 10) {
   if (!T.opts.snap || !P.S.beat) return t;
-  const b = P.S.beat;
-  const k = Math.round((t - b.first) / b.period);
-  const bt = b.first + k * b.period;
-  return Math.abs(t2x(bt) - t2x(t)) <= px ? Math.max(0, bt) : t;
+  const bt = P.S.beat.t[A.nearestBeat(P.S.beat, t)];
+  return bt != null && Math.abs(t2x(bt) - t2x(t)) <= px ? Math.max(0, bt) : t;
 }
 T.snapT = snapT;
 
@@ -85,7 +83,7 @@ T.resize = function () {
   const nT = Math.max(1, P.S.tracks.length);
   LH = Math.max(scroll.clientHeight, nT * H);
   box.style.height = LH + 'px';
-  for (const [c, w, h] of [[lanes, W, LH], [ruler, W, 26], [ov, W, 34]]) {
+  for (const [c, w, h] of [[lanes, W, LH], [ruler, W, RH], [ov, W, 34]]) {
     c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
     c.style.width = w + 'px'; c.style.height = h + 'px';
   }
@@ -131,12 +129,14 @@ T.draw = function (force) {
   need = false;
   drawLanes(); drawRuler(); drawOverview();
 };
+const phraseCache = new WeakMap(); // which 8-count each beat belongs to
+function phrases(b) { let p = phraseCache.get(b); if (!p) { let n = 0; p = b.c.map(c => c === 1 ? ++n : n); phraseCache.set(b, p); } return p; }
+T.phraseOf = k => phrases(P.S.beat)[k];
 function beatsInView() {
   const b = P.S.beat; if (!b) return [];
-  const t0 = x2t(0), t1 = x2t(W);
-  const k0 = Math.max(0, Math.floor((t0 - b.first) / b.period)), k1 = Math.ceil((t1 - b.first) / b.period);
-  const out = [];
-  for (let k = k0; k <= k1; k++) { const t = b.first + k * b.period; if (t < 0) continue; out.push({ t, count: ((k - b.origin) % 8 + 8) % 8 + 1, k }); }
+  const t0 = x2t(-20), t1 = x2t(W), ph = phrases(b), out = [];
+  let k = Math.max(0, A.nearestBeat(b, t0) - 1);
+  for (; k < b.t.length && b.t[k] <= t1; k++) if (b.t[k] >= t0) out.push({ t: b.t[k], count: b.c[k], k, phrase: ph[k] });
   return out;
 }
 function drawLanes() {
@@ -163,7 +163,7 @@ function drawLanes() {
     for (const b of bv) {
       const x = Math.round(t2x(b.t)) + 0.5;
       if (b.count === 1) {
-        const ph = Math.floor((b.k - P.S.beat.origin) / 8);
+        const ph = b.phrase - 1;
         if (((ph % every) + every) % every) continue;
         c.fillStyle = `rgba(46,230,201,${a1})`; c.fillRect(x - 0.5, 0, 1, LH);
       }
@@ -177,19 +177,21 @@ function drawLanes() {
   tracks.forEach((t, i) => {
     const y = i * H + 5, h = H - 10;
     const dim = t.mute || (tracks.some(x => x.solo) && !t.solo);
-    for (const cl of t.clips) {
+    const glued = (p, q) => p && q && Math.abs(P.clipEnd(p) - q.start) < 0.001 && (p.j || q.j || p.buf === q.buf && Math.abs(p.off + p.dur - q.off) < 0.001);
+    for (let ci = 0; ci < t.clips.length; ci++) {
+      const cl = t.clips[ci], gl = glued(t.clips[ci - 1], cl), gr = glued(cl, t.clips[ci + 1]);
       const x0 = t2x(cl.start), x1 = t2x(cl.start + cl.dur);
       if (x1 < -2 || x0 > W + 2) continue;
       const sel = drag && drag.type === 'clip' && drag.clip === cl;
       c.save();
       c.globalAlpha = dim ? 0.38 : 1;
-      roundRect(c, x0 + 0.5, y + 0.5, Math.max(2, x1 - x0 - 1), h - 1, 7);
+      roundRect(c, x0 + (gl ? -8 : 0.5), y + 0.5, Math.max(1, x1 - x0 - 1 + (gl ? 8 : 0) + (gr ? 9 : 0)), h - 1, 7); if (gl || gr) { c.save(); c.beginPath(); c.rect(x0, y, x1 - x0, h); c.clip(); roundRect(c, x0 + (gl ? -8 : 0.5), y + 0.5, Math.max(1, x1 - x0 - 1 + (gl ? 8 : 0) + (gr ? 9 : 0)), h - 1, 7); }
       c.fillStyle = hexA(t.color, 0.09); c.fill();
-      c.strokeStyle = hexA(t.color, sel ? 0.95 : 0.38); c.lineWidth = sel ? 1.5 : 1; c.stroke();
+      c.strokeStyle = hexA(t.color, sel ? 0.95 : 0.38); c.lineWidth = sel ? 1.5 : 1; c.stroke(); if (gl || gr) { c.restore(); c.beginPath(); c.rect(x0, y, x1 - x0, h); }
       c.clip();
       // title strip
       c.fillStyle = hexA(t.color, 0.16); c.fillRect(x0, y, x1 - x0, STRIP);
-      if (x1 - x0 > 30) {
+      if (x1 - x0 > 30 && !gl) {
         c.fillStyle = hexA(t.color, 0.95); c.font = '600 11px "Segoe UI", system-ui, sans-serif';
         c.fillText(cl.name || t.name, Math.max(x0, 0) + 8, y + 13);
       }
@@ -259,15 +261,35 @@ function niceStep(pps) {
   for (const s of steps) if (s * pps >= 80) return s;
   return 600;
 }
+const MAP = 26, RH = MAP + 26;
+const SEC = { intro: '#7f9bd6', verse: '#4fb6c9', chorus: '#2ee6c9', bridge: '#b79bff', ending: '#8fa3ad', part: '#ffbf47' };
+T.secColor = s => SEC[s.type] || SEC.part;
+let hoverSec = null;
+function drawMap(c) {
+  c.font = '600 11.5px "Segoe UI", system-ui, sans-serif';
+  if (!P.S.sections.length) { if (P.hasAudio()) { c.fillStyle = '#5d7470'; c.fillText(P.S.beat ? '' : 'Listening to the song…', 10, 17); } return; }
+  for (const s of P.S.sections) {
+    const a = t2x(s.a), b = t2x(s.b); if (b < 0 || a > W) continue;
+    const on = Math.abs(P.sel.a - s.a) < 0.05 && Math.abs(P.sel.b - s.b) < 0.05, col = T.secColor(s);
+    roundRect(c, a + 1, 3, Math.max(3, b - a - 2), MAP - 6, 5);
+    c.fillStyle = hexA(col, on ? 0.95 : hoverSec === s ? 0.42 : 0.24); c.fill();
+    const x0 = Math.max(a, 0), w = Math.min(b, W) - x0 - 14; if (w < 16) continue;
+    const full = window.Ops.secName(s, false), txt = c.measureText(full).width <= w ? full : full.replace(/[^A-Z0-9]/g, '');
+    if (c.measureText(txt).width <= w + 6) { c.fillStyle = on ? '#03231f' : col; c.fillText(txt, x0 + 8, 17); }
+  }
+}
+T.sectionAt = (x) => { const t = x2t(x); return P.S.sections.find(s => t >= s.a && t < s.b) || null; };
 function drawRuler() {
   const c = rctx;
   c.setTransform(dpr, 0, 0, dpr, 0, 0);
-  c.clearRect(0, 0, W, 26);
-  c.fillStyle = '#0c1114'; c.fillRect(0, 0, W, 26);
+  c.clearRect(0, 0, W, RH);
+  c.fillStyle = '#0c1114'; c.fillRect(0, 0, W, RH);
+  drawMap(c);
+  c.translate(0, MAP);
   const pps = T.view.pps;
   const step = niceStep(pps), minor = step / (step >= 1 && step % 5 === 0 ? 5 : 4);
   const t0 = Math.floor(x2t(0) / minor) * minor, t1 = x2t(W);
-  c.font = '10.5px "Cascadia Mono", Consolas, monospace';
+  c.font = '11.5px "Cascadia Mono", Consolas, monospace';
   const countsOn = T.opts.counts && P.S.beat;
   for (let t = Math.max(0, t0); t <= t1; t += minor) {
     const x = Math.round(t2x(t)) + 0.5;
@@ -280,15 +302,13 @@ function drawRuler() {
     const bv = beatsInView();
     const spacing = P.S.beat.period * pps;
     c.font = '600 10px "Segoe UI", system-ui, sans-serif';
-    let phrase = 0;
     for (const b of bv) {
       const x = t2x(b.t);
-      if (b.count === 1) phrase = Math.floor((b.k - P.S.beat.origin) / 8) + 1;
       if (spacing >= 15) {
         c.fillStyle = b.count === 1 ? '#2ee6c9' : b.count === 5 ? '#cfe2df' : '#56706c';
         c.fillText(String(b.count), x - 3, 23);
       } else if (b.count === 1 && spacing * 8 >= 26) {
-        c.fillStyle = '#2ee6c9'; c.fillText(String(phrase), x + 2, 23);
+        c.fillStyle = '#2ee6c9'; c.fillText(String(b.phrase), x + 2, 23);
         c.fillRect(Math.round(x), 14, 1, 12);
       }
     }
@@ -388,7 +408,8 @@ function bindLanes() {
       const yIn = y - li * H - 5;
       const cl = track.clips.slice().reverse().find(c => t >= c.start && t <= c.start + c.dur);
       if (cl && yIn >= 0 && yIn <= STRIP) {
-        drag = { type: 'clip', clip: cl, track, grab: t - cl.start, start0: cl.start, track0: track, moved: false, x0: x };
+        const run = [cl]; { const L = track.clips, k = L.indexOf(cl), g = (p, q) => p && q && Math.abs(P.clipEnd(p) - q.start) < 0.001 && (p.j || q.j); for (let i = k; g(L[i - 1], L[i]); i--) run.unshift(L[i - 1]); for (let i = k; g(L[i], L[i + 1]); i++) run.push(L[i + 1]); }
+        drag = { type: 'clip', run: run.map(c => [c, c.start - cl.start]), clip: cl, track, grab: t - cl.start, start0: cl.start, track0: track, moved: false, x0: x };
         need = true; return;
       }
     }
@@ -423,16 +444,16 @@ function bindLanes() {
       T.onSelect && T.onSelect();
       autoScroll(x);
     } else if (drag.type === 'clip') {
-      if (Math.abs(x - drag.x0) > 3) drag.moved = true;
+      if (Math.abs(x - drag.x0) > 6) drag.moved = true;
       if (!drag.moved) return;
       let ns = Math.max(0, t - drag.grab);
       if (T.opts.snap && P.S.beat) ns = snapT(ns, 14);
-      drag.clip.start = ns;
+      ns = Math.max(ns, -drag.run[0][1]); for (const [c, d] of drag.run) c.start = P.q(ns + d);
       const li = laneAt(y);
       if (li >= 0 && P.S.tracks[li] !== drag.track) {
-        drag.track.clips = drag.track.clips.filter(c => c !== drag.clip);
+        const set = drag.run.map(z => z[0]); drag.track.clips = drag.track.clips.filter(c => !set.includes(c));
         drag.track = P.S.tracks[li];
-        drag.track.clips.push(drag.clip);
+        drag.track.clips.push(...set);
       }
     } else if (drag.type === 'env') {
       drag.pt.t = Math.max(0, t);
@@ -508,8 +529,14 @@ function autoScroll(x) {
   else if (x < 20 && T.view.start > 0) T.scrollBy(-12 / T.view.pps);
 }
 function bindRuler() {
+  ruler.addEventListener('mousemove', e => { const { x, y } = pos(e, ruler), h = y < MAP ? T.sectionAt(x) : null; ruler.style.cursor = h ? 'pointer' : 'text'; if (h !== hoverSec) { hoverSec = h; need = true; } });
+  ruler.addEventListener('mouseleave', () => { if (hoverSec) { hoverSec = null; need = true; } });
+  ruler.addEventListener('dblclick', e => { const { x, y } = pos(e, ruler), s = y < MAP && T.sectionAt(x); if (s) P.play(s.a); });
+  ruler.addEventListener('contextmenu', e => { e.preventDefault(); const { x, y } = pos(e, ruler); T.onSectionMenu && T.onSectionMenu(e.clientX, e.clientY, y < MAP ? T.sectionAt(x) : null, x2t(x)); });
   ruler.addEventListener('mousedown', e => {
-    const { x } = pos(e, ruler);
+    const { x, y } = pos(e, ruler);
+    if (y < MAP) { if (e.button) return; const s = T.sectionAt(x); if (s) { P.sel = { a: s.a, b: s.b }; if (!P.isPlaying()) P.playhead = s.a; T.onSelect && T.onSelect(); need = true; } return; }
+    if (e.button) return;
     drag = { type: 'scrub' };
     P.seek(snapT(Math.max(0, x2t(x))));
     need = true;

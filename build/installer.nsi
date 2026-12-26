@@ -4,12 +4,16 @@ Unicode true
 !include "FileFunc.nsh"
 
 !define APPNAME "Wavly"
-!define VERSION "1.0.0"
+!define VERSION "1.1.0"
 !define PUBLISHER "Wavly"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Wavly"
 
 Name "${APPNAME}"
-OutFile "../dist/Wavly-Setup.exe"
+!ifdef NSIS_WIN32_MAKENSIS
+  OutFile "..\dist\Wavly-Setup.exe"
+!else
+  OutFile "../dist/Wavly-Setup.exe"
+!endif
 InstallDir "$LOCALAPPDATA\Programs\Wavly"
 InstallDirRegKey HKCU "Software\Wavly" "InstallDir"
 RequestExecutionLevel user
@@ -17,7 +21,7 @@ SetCompressor /SOLID lzma
 SetCompressorDictSize 64
 BrandingText "Wavly ${VERSION}"
 
-VIProductVersion "1.0.0.0"
+VIProductVersion "1.1.0.0"
 VIAddVersionKey "ProductName" "Wavly"
 VIAddVersionKey "CompanyName" "${PUBLISHER}"
 VIAddVersionKey "FileDescription" "Wavly Setup"
@@ -43,10 +47,17 @@ VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 Wavly"
 
 Section "Wavly" SecMain
   SetOutPath "$INSTDIR"
+  ; close Wavly if it is open, so its files can be updated
+  nsExec::Exec 'taskkill /IM Wavly.exe'
+  Sleep 1200
   ; replace any previous version's files
   RMDir /r "$INSTDIR\resources"
   RMDir /r "$INSTDIR\locales"
+!ifdef NSIS_WIN32_MAKENSIS
+  File /r "..\dist\win-unpacked\*.*"
+!else
   File /r "../dist/win-unpacked/*.*"
+!endif
   WriteUninstaller "$INSTDIR\Uninstall Wavly.exe"
 
   CreateShortCut "$SMPROGRAMS\Wavly.lnk" "$INSTDIR\Wavly.exe" "" "$INSTDIR\Wavly.exe" 0

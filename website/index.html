@@ -240,7 +240,7 @@ footer a { color: var(--mist); }
   <section class="said">
     <div class="wrap">
       <h2>Say it the way you’d say it.</h2>
-      <p class="sub">No menus to learn. Wavly understands times, counts and the way studio people actually talk about music.</p>
+      <p class="sub">No menus to learn, and typos are fine. Ask for a few things at once, follow up with “a little more” or “try a different cut”, and if Wavly isn’t sure what you mean, it asks.</p>
     </div>
     <div class="belt" aria-label="Examples of requests Wavly understands">
       <div class="belt-row" id="beltA"></div>
@@ -257,7 +257,8 @@ footer a { color: var(--mist); }
           <h3>Timing</h3>
           <dl>
             <div class="f"><dt>Fit to length</dt><dd>Cuts or repeats whole phrases on matching 8-counts, keeps the real ending, and lands exactly on your time limit.</dd></div>
-            <div class="f"><dt>8-counts on screen</dt><dd>Finds the beat and labels every 1 through 8, so you can see the music the way your dancers count it.</dd></div>
+            <div class="f"><dt>Song map</dt><dd>Hears the intro, verses, choruses and bridge and labels them, so you can click a part or just say “loop the chorus”.</dd></div>
+            <div class="f"><dt>8-counts on screen</dt><dd>Finds the beat and labels every 1 through 8, so you can see the music the way your dancers count it. Waltzes are counted in 6s.</dd></div>
             <div class="f"><dt>Speed and key</dt><dd>Slow a song down or speed it up without changing the key. Change the key without changing the speed.</dd></div>
             <div class="f"><dt>Practice speed</dt><dd>Rehearse at 80% without touching the song. Loop the tricky section while you drill it.</dd></div>
             <div class="f"><dt>Speed ramps</dt><dd>Gradually slow into a final pose or build speed into a big finish.</dd></div>
@@ -266,11 +267,11 @@ footer a { color: var(--mist); }
         <div class="fgroup">
           <h3>Sound</h3>
           <dl>
-            <div class="f"><dt>Make it sound good</dt><dd>Trims dead air, smooths a harsh ending and sets a standard loudness in one step.</dd></div>
+            <div class="f"><dt>Make it sound good</dt><dd>Checks the volume, tone, start and ending, fixes what needs fixing, and tells you what it changed.</dd></div>
             <div class="f"><dt>Match loudness</dt><dd>Every song in the show plays at the same volume, so you never ride the volume knob mid-routine.</dd></div>
             <div class="f"><dt>Fades and volume lines</dt><dd>Fade in, fade out, or draw volume changes right on the track.</dd></div>
             <div class="f"><dt>Tone presets</dt><dd>Bass boost, vocal clarity, “small speakers” for the studio, “big room” for the stage, plus reverb and echo.</dd></div>
-            <div class="f"><dt>Remove vocals</dt><dd>A karaoke-style instrumental that keeps the bass and drums.</dd></div>
+            <div class="f"><dt>Remove vocals</dt><dd>A karaoke-style instrumental that keeps the bass and drums. Results depend on the recording.</dd></div>
           </dl>
         </div>
         <div class="fgroup">
@@ -337,7 +338,7 @@ footer a { color: var(--mist); }
       <div class="faq">
         <details><summary>Does it cost anything?</summary><p>No. Wavly is free, with no subscription, no account and no ads.</p></details>
         <details><summary>Do I need the internet?</summary><p>No. Everything, including the assistant, runs on your computer, and your music never gets uploaded anywhere.</p></details>
-        <details><summary>How does it cut a song without it sounding chopped?</summary><p>Wavly finds the beat and groups it into 8-counts. When you ask for a shorter song, it looks for two moments that sound alike and removes the phrases between them, joining right on the downbeat. It keeps the song’s real ending when it can, and if the result is a second or two short it adjusts the tempo by a tiny amount nobody will hear, so the song lands exactly on your time.</p></details>
+        <details><summary>How does it cut a song without it sounding chopped?</summary><p>Wavly finds the beat and groups it into 8-counts. When you ask for a shorter song, it looks for two moments that sound alike and removes the phrases between them, joining right on the count. You can listen to each cut, and ask for a different one if you don’t love it. It keeps the song’s real ending when it can, and if the result is a second or two short it adjusts the tempo by a tiny amount nobody will hear, so the song lands exactly on your time.</p></details>
         <details><summary>Will slowing a song down make it sound deep?</summary><p>No. Speed and key are separate in Wavly. A song at 90% speed stays in the same key. You can change the key on purpose if you want to.</p></details>
         <details><summary>Which file types work?</summary><p>MP3, WAV, M4A/AAC, FLAC and OGG all open. You can export MP3 or WAV.</p></details>
         <details><summary>Why does Windows warn me when I install it?</summary><p>Windows shows “Windows protected your PC” for new apps that haven’t built up a download history yet. Click <b>More info</b>, then <b>Run anyway</b>. Wavly installs just for your user account and doesn’t need administrator access.</p></details>
@@ -351,7 +352,7 @@ footer a { color: var(--mist); }
       <h2>Your next routine starts here.</h2>
       <div class="row">
         <a class="btn solid dl" href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Download Wavly for Windows</a>
-        <span class="fine">Version 1.0. Windows 10 and 11.</span>
+        <span class="fine">Version 1.1. Windows 10 and 11.</span>
       </div>
     </div>
   </section>
@@ -374,7 +375,7 @@ footer a { color: var(--mist); }
   addEventListener('scroll', function () { nav.classList.toggle('scrolled', scrollY > 10); }, { passive: true });
 
   // ---------- request belt ----------
-  var said = ['cut to 2:30 and make it sound good', 'add a 5 6 7 8 count-in', 'slow it down 10% for practice', 'fade out the last 8 counts', 'bleep 1:02 to 1:03', 'repeat the chorus twice', 'mix these three songs together', 'make it sound better on small speakers', 'add a whoosh at the cuts', 'raise the key 2 semitones', 'match the loudness', 'remove the vocals', 'add 2 seconds of silence at the start', 'what’s the BPM?', 'speed up to 128 bpm', 'add a boom at the end'];
+  var said = ['cut to 2:30 and make it sound good', 'add a 5 6 7 8 count-in', 'slow it down 10% for practice', 'fade out the last 8 counts', 'bleep 1:02 to 1:03', 'repeat the chorus twice', 'take out the second verse', 'make it sound better on small speakers', 'add a whoosh at the cuts', 'the ending is too abrupt', 'cut to 2:15 but keep the ending', 'remove the vocals', 'add 2 seconds of silence at the start', 'what’s the BPM?', 'speed up to 128 bpm', 'add a boom at the end'];
   function fill(id, list) { var el = document.getElementById(id); var html = list.map(function (s) { return '<span>' + s.replace(/</g, '&lt;') + '</span>'; }).join(''); el.innerHTML = html + html; }
   fill('beltA', said.slice(0, 8)); fill('beltB', said.slice(8));
 

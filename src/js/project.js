@@ -14,7 +14,7 @@ P.buf = id => P.buffers.get(id);
 const TRACK_COLORS = ['#2ee6c9', '#5aa9ff', '#ffb547', '#ff6b9a', '#a58bff', '#7ddf64', '#ff8a5c', '#4fd1e8'];
 
 P.blank = function () {
-  return { name: 'Untitled', tracks: [], markers: [], beat: null, loop: { on: false, a: 0, b: 0 }, version: 1 };
+  return { name: 'Untitled', tracks: [], markers: [], sections: [], beat: null, loop: { on: false, a: 0, b: 0 }, version: 1 };
 };
 P.S = P.blank();
 P.sel = { a: 0, b: 0 };        // time selection (seconds)
@@ -33,24 +33,33 @@ P.resetHistory = function (label = 'Opened') {
   hist.stack = [{ label, state: snapshot(), time: Date.now() }]; hist.idx = 0;
   P.gc();
 };
-P.commit = function (label) {
+P.commit = function (label, opts = {}) {
   hist.stack = hist.stack.slice(0, hist.idx + 1);
-  hist.stack.push({ label, state: snapshot(), time: Date.now() });
-  if (hist.stack.length > hist.max) hist.stack.shift();
+  hist.stack.push({ label, state: snapshot(), time: Date.now(), imp: !!opts.imp });
   hist.idx = hist.stack.length - 1;
   P.setDirty(true);
   P.gc();
+  // keep memory in check on small computers: forget the oldest in-between steps, never the original song
+  const first = P.originalIndex() + 1;
+  while (hist.stack.length > first + 3 && (hist.stack.length > hist.max || P.memory() > 1.1e9)) { hist.stack.splice(first, 1); hist.idx--; P.gc(); }
   P.emit('change');
 };
+// the step where the songs had just been added and nothing was edited yet
+P.originalIndex = function () { let i = 0; while (hist.stack[i + 1] && hist.stack[i + 1].imp) i++; return i; };
+P.memory = function () { let b = 0; for (const x of P.buffers.values()) b += x.length * 8; return b; };
 P.jump = function (i) {
   if (i < 0 || i >= hist.stack.length) return false;
   hist.idx = i;
   P.S = JSON.parse(hist.stack[i].state);
   P.targets = P.targets.filter(id => P.S.tracks.some(t => t.id === id));
+  P.clampSel();
   P.setDirty(true);
   P.emit('change');
   return true;
 };
+// put an earlier version back as the working copy, without losing the steps in between
+P.restore = function (entry) { P.S = JSON.parse(entry.state); P.targets = P.targets.filter(id => P.S.tracks.some(t => t.id === id)); P.clampSel(); };
+P.clampSel = function () { const e = P.end(); if (P.sel.b > e) P.sel.b = e; if (P.sel.a >= P.sel.b - 0.01) P.sel = { a: 0, b: 0 }; P.playhead = Math.min(P.playhead, e); };
 P.undo = () => P.jump(hist.idx - 1);
 P.redo = () => P.jump(hist.idx + 1);
 P.canUndo = () => hist.idx > 0;
@@ -80,7 +89,7 @@ P.end = () => P.S.tracks.reduce((m, t) => Math.max(m, P.trackEnd(t)), 0);
 P.hasAudio = () => P.S.tracks.some(t => t.clips.length);
 P.addClip = function (track, bufId, start, name) {
   const b = P.buf(bufId);
-  const c = { id: nid('c'), buf: bufId, off: 0, dur: b.duration, start: Math.max(0, start), name: name || track.name };
+  const c = { id: nid('c'), buf: bufId, off: 0, dur: b.duration, start: q(Math.max(0, start)), name: name || track.name };
   track.clips.push(c);
   track.clips.sort((x, y) => x.start - y.start);
   return c;
@@ -90,6 +99,14 @@ P.targetTracks = function () {
   const t = P.S.tracks.filter(t => P.targets.includes(t.id));
   return t.length ? t : P.S.tracks.filter(t => t.clips.length || t.kind === 'audio');
 };
+// the songs themselves (not count-ins, sound effects or voice-overs), unless tracks are picked by hand
+P.songTracks = function () {
+  const t = P.S.tracks.filter(t => P.targets.includes(t.id) && t.clips.length); if (t.length) return t;
+  const a = P.S.tracks.filter(t => t.kind === 'audio' && t.clips.length && !t.mute); if (a.length) return a;
+  return P.S.tracks.filter(t => t.clips.length);
+};
+const q = t => Math.round(t * SR) / SR; // everything lands on a whole sample so joins are seamless
+P.q = q;
 P.splitAt = function (track, t) {
   const out = [];
   for (const c of track.clips) {
@@ -106,9 +123,62 @@ P.shiftAfter = function (track, t, delta) {
   for (const c of track.clips) if (c.start >= t - 0.0005) c.start = Math.max(0, c.start + delta);
   for (const p of track.env) if (p.t >= t) p.t = Math.max(0, p.t + delta);
 };
-P.shiftMarkers = function (t, delta, removeA, removeB) {
-  P.S.markers = P.S.markers.filter(m => !(removeA != null && m.t > removeA && m.t < removeB));
-  for (const m of P.S.markers) if (m.t >= t) m.t = Math.max(0, m.t + delta);
+/* Move everything that is attached to the music (counts, sections, markers) when the music is rearranged.
+   segs: [{a, b, to, k}] = old time a..b now starts at `to`, stretched by k */
+P.mapSegs = (list) => { let pos = 0; return list.map(([a, b]) => { const s = { a, b, to: pos, k: 1 }; pos += b - a; return s; }); };
+P.mapTime = (segs, t) => { for (const s of segs) if (t >= s.a - 1e-6 && t < s.b - 1e-6) return s.to + (t - s.a) * s.k; const l = segs[segs.length - 1]; return l && Math.abs(t - l.b) < 1e-3 ? l.to + (l.b - l.a) * l.k : null; };
+P.remap = function (segs) {
+  const S = P.S;
+  if (S.beat) {
+    const t = [], c = [];
+    for (const s of segs) for (let i = 0; i < S.beat.t.length; i++) { const x = S.beat.t[i]; if (x >= s.a - 0.04 && x < s.b - 0.04) { t.push(+Math.max(0, s.to + (x - s.a) * s.k).toFixed(4)); c.push(S.beat.c[i]); } }
+    if (t.length > 3) {
+      const d = t.slice(1).map((x, i) => x - t[i]).sort((a, b) => a - b), per = d[d.length >> 1];
+      S.beat = { ...S.beat, t, c, period: per, bpm: Math.round(6000 / per) / 100 };
+    } else S.beat = null;
+  }
+  const out = [];
+  for (const s of segs) for (const x of S.sections || []) {
+    const a = Math.max(s.a, x.a), b = Math.min(s.b, x.b); if (b - a < 0.05) continue;
+    const n = { ...x, a: s.to + (a - s.a) * s.k, b: s.to + (b - s.a) * s.k }, l = out[out.length - 1];
+    if (l && l.src === x && n.a > l.a) l.b = n.b; else { n.src = x; out.push(n); }
+  }
+  S.sections = out.filter(x => x.b - x.a > 0.8).map(({ src, ...x }) => x);
+  const mk = []; for (const s of segs) for (const m of S.markers) if (m.t >= s.a - 1e-3 && m.t < s.b - 1e-3) mk.push({ ...m, id: mk.some(z => z.id === m.id) ? nid('m') : m.id, t: s.to + (m.t - s.a) * s.k });
+  S.markers = mk;
+  if (S.loop.on || S.loop.b) S.loop = { on: false, a: 0, b: 0 };
+};
+/* Rebuild tracks from a list of [from, to] pieces of the current timeline. Used for cutting, repeating and keeping.
+   Song tracks get a short crossfade at every join, so there is no click or bump. */
+P.arrange = function (list, opts = {}) {
+  list = list.map(([a, b]) => [q(a), q(b)]).filter(([a, b]) => b - a > 0.001);
+  const tracks = opts.tracks || (P.targets.length ? P.S.tracks.filter(t => P.targets.includes(t.id)) : P.S.tracks);
+  const segs = P.mapSegs(list), xf = opts.xf || 0.03;
+  for (const t of tracks) {
+    const old = { ...t, clips: t.clips }, clips = [];
+    for (const s of segs) for (const c of old.clips) {
+      const a = Math.max(s.a, c.start), b = Math.min(s.b, P.clipEnd(c)); if (b - a < 0.0005) continue;
+      if (t.kind !== 'audio' && a > c.start + 0.05 && a === s.a) continue; // don't leave half a sound effect behind
+      clips.push({ ...c, id: nid('c'), start: q(s.to + (a - s.a)), off: q(c.off + (a - c.start)), dur: q(b - a) });
+    }
+    t.clips = clips.sort((x, y) => x.start - y.start);
+    if (t.env.length) {
+      const env = []; for (const s of segs) { env.push({ t: s.to, g: envAt(t.env, s.a) }); for (const p of t.env) if (p.t > s.a && p.t < s.b) env.push({ t: s.to + p.t - s.a, g: p.g }); env.push({ t: s.to + (s.b - s.a) - 0.001, g: envAt(t.env, s.b) }); }
+      t.env = env;
+    }
+    if (t.kind === 'audio') for (let k = 1; k < segs.length; k++) {
+      const A = segs[k - 1].b, B = segs[k].a, J = segs[k].to; if (Math.abs(A - B) < 0.0005) continue;
+      const h = q(Math.min(xf / 2, (segs[k].b - B) / 3, (segs[k - 1].b - segs[k - 1].a) / 3)); if (h < 0.001 || B - h < 0) continue;
+      if (!P.trackHasAudioIn(old, A - 0.01, A) || !P.trackHasAudioIn(old, B, B + 0.01)) continue;
+      const x = P.renderTrackRange(old, A - h, A + h), y = P.renderTrackRange(old, B - h, B + h);
+      const [xl, xr] = D.chans(x), [yl, yr] = D.chans(y), n = Math.min(xl.length, yl.length), l = new Float32Array(n), r = new Float32Array(n);
+      for (let i = 0; i < n; i++) { const u = (i + 0.5) / n * Math.PI / 2, go = Math.cos(u), gi = Math.sin(u); l[i] = xl[i] * go + yl[i] * gi; r[i] = xr[i] * go + yr[i] * gi; }
+      P.removeRange(t, q(J - h), q(J + h), false);
+      const c = P.addClip(t, P.addBuffer(D.fromArrays(l, r)), q(J - h), t.name); c.j = 1;
+    }
+  }
+  if (!P.targets.length || tracks.some(t => t.kind === 'audio')) P.remap(segs);
+  return segs;
 };
 // remove range on a track; ripple closes the gap
 P.removeRange = function (track, a, b, ripple = true) {
@@ -141,32 +211,46 @@ P.trackHasAudioIn = (track, a, b) => track.clips.some(c => c.start < b && P.clip
 // Replace [a,b) on a track with processed audio. fn(buffer) -> buffer (may change length). Ripple on length change.
 P.applyToRange = async function (track, a, b, fn, opts = {}) {
   if (!P.trackHasAudioIn(track, a, b)) return null;
-  const src = P.renderTrackRange(track, a, b);
-  const out = await fn(src);
-  if (!out) return null;
-  const delta = out.duration - (b - a);
-  P.removeRange(track, a, b, false);
-  if (Math.abs(delta) > 1e-6) P.shiftAfter(track, b, delta);
-  if (out.length > 1) {
-    const id = P.addBuffer(out);
-    const c = P.addClip(track, id, a, opts.name || track.name);
-    c.dur = out.duration;
+  a = q(a); b = q(b);
+  if (opts.trim) { // only touch the stretch where this track actually has sound
+    const ts = Math.min(...track.clips.map(c => c.start)), te = P.trackEnd(track);
+    if (a < ts - 0.01 || b > te + 0.01) {
+      const a2 = Math.max(a, ts), b2 = Math.min(b, te), k = opts.newDur != null ? opts.newDur / (b - a) : 1;
+      const d = await P.applyToRange(track, a2, b2, fn, { ...opts, trim: false, newDur: opts.newDur != null ? (b2 - a2) * k : undefined }); if (d === null) return null;
+      const sh = (a2 - a) * (k - 1); if (Math.abs(sh) > 1e-6) for (const c of track.clips) if (c.start >= a2 - 0.03) c.start = q(Math.max(0, c.start + sh));
+      return opts.newDur != null ? opts.newDur - (b - a) : d;
+    }
   }
+  // work slightly past both edges, then crossfade back into the untouched music
+  const end = P.trackEnd(track), h = opts.xf == null ? 0.02 : opts.xf;
+  const ha = q(Math.min(h, a)), hb = q(Math.max(0, Math.min(h, end - b)));
+  const src = P.renderTrackRange(track, a - ha, b + hb);
+  let out = await fn(src); if (!out) return null;
+  const core = opts.newDur != null ? q(opts.newDur) : out.length === src.length ? q(b - a) : q(out.duration - ha - hb), total = Math.round((ha + core + hb) * SR);
+  let [L, R] = D.copyArrays(out);
+  if (L.length !== total) { const l = new Float32Array(total), r = new Float32Array(total); l.set(L.subarray(0, total)); r.set(R.subarray(0, total)); L = l; R = r; }
+  const blend = (at, orig, rev) => { const [ol, or] = D.chans(orig), n = ol.length; for (let i = 0; i < n; i++) { let u = (i + 0.5) / n; if (rev) u = 1 - u; const g = Math.sin(u * Math.PI / 2) ** 2, k = at + i; if (k < 0 || k >= L.length) continue; L[k] = L[k] * g + ol[i] * (1 - g); R[k] = R[k] * g + or[i] * (1 - g); } };
+  if (ha) blend(0, P.renderTrackRange(track, a - ha, a + ha), false);
+  if (hb) blend(total - Math.round(2 * hb * SR), P.renderTrackRange(track, b - hb, b + hb), true);
+  const delta = core - (b - a);
+  P.removeRange(track, q(a - ha), q(b + hb), false);
+  if (Math.abs(delta) > 1e-6) for (const c of track.clips) if (c.start >= b + hb - 0.0005) c.start = q(c.start + delta);
+  if (Math.abs(delta) > 1e-6) { const m = [{ a: 0, b: a, to: 0, k: 1 }, { a, b, to: a, k: core / (b - a) }, { a: b, b: end + 1, to: a + core, k: 1 }]; track.env = track.env.map(p => ({ ...p, t: P.mapTime(m, p.t) ?? p.t })); }
+  const c = P.addClip(track, P.addBuffer(D.fromArrays(L, R)), q(a - ha), opts.name || track.name);
+  if (ha || hb) c.j = 1;
   return delta;
 };
-// convenience: apply fn to [a,b) on all target tracks; returns delta of first track
+// Apply sound processing to the song tracks; anything that changes length moves counts, sections and effects with it
 P.applyTargets = async function (a, b, fn, opts = {}) {
-  const tracks = P.targetTracks();
+  const tracks = opts.tracks || P.songTracks(); a = q(a); b = q(b);
+  const end = P.end();
   let delta = null;
-  const skipped = [];
-  for (const t of tracks) {
-    const d = await P.applyToRange(t, a, b, fn, opts);
-    if (d === null) skipped.push(t); else if (delta === null) delta = d;
-  }
-  delta = delta || 0;
+  for (const t of tracks) { const d = await P.applyToRange(t, a, b, fn, opts); if (d !== null && delta === null) delta = d; }
+  if (delta === null) return 0;
   if (Math.abs(delta) > 1e-6) {
-    for (const t of skipped) P.shiftAfter(t, b, delta);
-    P.shiftMarkers(b, delta);
+    const segs = [{ a: 0, b: a, to: 0, k: 1 }, { a, b, to: a, k: (b - a + delta) / (b - a) }, { a: b, b: Math.max(end, b) + 1, to: b + delta, k: 1 }].filter(s => s.b > s.a);
+    for (const t of P.S.tracks) if (!tracks.includes(t) && (t.kind !== 'audio' || !P.targets.length)) for (const c of t.clips) { const m = P.mapTime(segs, c.start); if (m != null) c.start = q(m); }
+    P.remap(segs);
   }
   return delta;
 };
@@ -195,47 +279,47 @@ function audibleTracks() {
   const solo = P.S.tracks.some(t => t.solo);
   return P.S.tracks.filter(t => !t.mute && (!solo || t.solo));
 }
-function buildGraph(ctx, dest, from, when, until) {
+function buildGraph(ctx, dest, from, when, until, live, only) {
   const nodes = [];
-  for (const t of audibleTracks()) {
-    const g = ctx.createGain();
-    const pan = ctx.createStereoPanner(); pan.pan.value = t.pan || 0;
-    g.connect(pan); pan.connect(dest);
+  for (const t of (only || (live ? P.S.tracks : audibleTracks()))) {
+    const g = ctx.createGain(), v = ctx.createGain(), pan = ctx.createStereoPanner(); pan.pan.value = t.pan || 0;
+    v.gain.value = live && !audibleTracks().includes(t) ? 0 : t.vol;
+    g.connect(v); v.connect(pan); pan.connect(dest);
+    if (live) (live[t.id] = live[t.id] || []).push({ v, pan });
     const env = (t.env || []).slice().sort((x, y) => x.t - y.t);
-    g.gain.setValueAtTime(t.vol * envAt(env, from), when);
-    for (const p of env) if (p.t > from) g.gain.linearRampToValueAtTime(t.vol * p.g, when + (p.t - from));
-    for (const c of t.clips) {
+    g.gain.setValueAtTime(envAt(env, from), when);
+    for (const p of env) if (p.t > from) g.gain.linearRampToValueAtTime(p.g, when + (p.t - from));
+    const clips = t.clips.slice().sort((x, y) => x.start - y.start);
+    clips.forEach((c, i) => {
       const ce = P.clipEnd(c);
-      if (ce <= from || (until != null && c.start >= until)) continue;
+      if (ce <= from || (until != null && c.start >= until)) return;
       const s = ctx.createBufferSource(); s.buffer = P.buf(c.buf);
-      const startIn = Math.max(0, from - c.start);
-      const delay = Math.max(0, c.start - from);
-      const dur = c.dur - startIn;
-      const cg = ctx.createGain();
-      // tiny edge fades to prevent clicks at clip boundaries
-      const fe = Math.min(0.003, dur / 4);
-      cg.gain.setValueAtTime(0, when + delay);
-      cg.gain.linearRampToValueAtTime(1, when + delay + fe);
-      cg.gain.setValueAtTime(1, when + delay + dur - fe);
-      cg.gain.linearRampToValueAtTime(0, when + delay + dur);
+      const startIn = Math.max(0, from - c.start), delay = Math.max(0, c.start - from);
+      let dur = c.dur - startIn; if (until != null) dur = Math.min(dur, until - Math.max(from, c.start));
+      if (dur <= 0) return;
+      // seamless where pieces belong together; a tiny fade (no click) where they don't
+      const glued = (x, y) => x && y && Math.abs(P.clipEnd(x) - y.start) < 0.0006 && (x.j || y.j || (x.buf === y.buf && Math.abs(x.off + x.dur - y.off) < 0.0006));
+      const fe = Math.min(0.003, dur / 4), cg = ctx.createGain(), t0 = when + delay;
+      if (!glued(clips[i - 1], c) || startIn > 0) { cg.gain.setValueAtTime(0, t0); cg.gain.linearRampToValueAtTime(1, t0 + fe); } else cg.gain.setValueAtTime(1, t0);
+      if (!glued(c, clips[i + 1]) && ce <= (until == null ? Infinity : until)) { cg.gain.setValueAtTime(1, t0 + dur - fe); cg.gain.linearRampToValueAtTime(0, t0 + dur); }
       s.connect(cg); cg.connect(g);
-      s.start(when + delay, c.off + startIn, dur);
+      s.start(t0, c.off + startIn, dur);
       nodes.push(s);
-    }
+    });
   }
   return nodes;
 }
-P.renderMix = async function (a = 0, b = null) {
+P.renderMix = async function (a = 0, b = null, only = null) {
   b = b == null ? P.end() : b;
   const len = Math.max(1, Math.round((b - a) * SR));
   const ctx = new OfflineAudioContext(2, len, SR);
   const master = ctx.createGain(); master.gain.value = 1; master.connect(ctx.destination);
-  buildGraph(ctx, master, a, 0, b);
+  buildGraph(ctx, master, a, 0, b, null, only);
   return await ctx.startRendering();
 };
 
 // ---------- Playback ----------
-const pb = { ctx: null, master: null, analyser: null, nodes: [], playing: false, t0: 0, from: 0, volume: 1, audioEl: null, speed: 1, mode: 'ctx', renderVer: -1, url: null };
+const pb = { ctx: null, master: null, analyser: null, nodes: [], live: {}, playing: false, t0: 0, from: 0, next: null, volume: 1, speed: 1, mode: 'ctx', st: null, stVer: '', job: 0 };
 P.pb = pb;
 P.ensureCtx = function () {
   if (!pb.ctx) {
@@ -255,58 +339,64 @@ P.decode = async function (arrayBuffer) {
 P.isPlaying = () => pb.playing;
 P.position = function () {
   if (!pb.playing) return P.playhead;
-  if (pb.mode === 'el') return pb.audioEl ? pb.audioEl.currentTime : P.playhead;
-  return pb.from + (pb.ctx.currentTime - pb.t0);
+  const L = P.S.loop;
+  if (pb.mode === 'st') {
+    let p = pb.from + Math.max(0, pb.ctx.currentTime - pb.t0) * pb.speed;
+    if (pb.loop && p >= L.b) p = L.a + (p - L.a) % (L.b - L.a);
+    return p;
+  }
+  return pb.from + Math.max(0, pb.ctx.currentTime - pb.t0);
 };
-P.setVolume = function (v) { pb.volume = v; if (pb.master) pb.master.gain.value = v; if (pb.audioEl) pb.audioEl.volume = Math.min(1, v); };
-P.setSpeed = function (s) { const was = pb.playing; const pos = P.position(); if (was) P.stop(true); pb.speed = s; P.playhead = pos; if (was) P.play(pos); };
-let renderStamp = 0;
+P.setVolume = function (v) { pb.volume = v; if (pb.master) pb.master.gain.setTargetAtTime(v, pb.ctx.currentTime, 0.01); };
+P.setSpeed = function (s) { const was = pb.playing, pos = P.position(); if (was) P.stop(true); pb.speed = s; P.playhead = pos; if (was) P.play(pos); };
+const loopOn = () => P.S.loop.on && P.S.loop.b - P.S.loop.a > 0.2;
 P.play = async function (from) {
   if (from == null) from = P.playhead;
-  const end = P.end();
-  if (end <= 0) return;
+  const end = P.end(); if (end <= 0) return;
   if (from >= end - 0.02) from = 0;
   P.stop(true);
-  const ctx = P.ensureCtx();
+  const job = ++pb.job, ctx = P.ensureCtx(), L = P.S.loop, looping = loopOn() && from < L.b;
+  if (loopOn() && from >= L.b) from = L.a;
   if (pb.speed !== 1) {
-    // practice speed: pitch-preserving playback through an <audio> element
-    pb.mode = 'el';
-    const ver = hist.idx + ':' + hist.stack.length + ':' + JSON.stringify(P.S.tracks.map(t => [t.mute, t.solo, t.vol, t.pan]));
-    if (pb.renderVer !== ver || !pb.url) {
-      P.emit('busy:Preparing practice playback…');
-      const mix = await P.renderMix(0, end);
-      if (pb.url) URL.revokeObjectURL(pb.url);
-      pb.url = URL.createObjectURL(new Blob([D.encodeWav(mix, 16)], { type: 'audio/wav' }));
-      pb.renderVer = ver;
+    // practice speed: studio-quality slow-down while playing, same key, loops without a gap
+    const ver = hist.idx + ':' + hist.stack.length + ':' + (hist.stack[hist.idx] || {}).time + JSON.stringify(P.S.tracks.map(t => [t.mute, t.solo, t.vol, t.pan]));
+    if (!pb.st || pb.stVer !== ver) {
+      P.emit('busy:Getting practice speed ready…');
+      try {
+        const mix = await P.renderMix(0, end);
+        if (pb.st) { try { pb.st.disconnect(); } catch (e) { /* gone */ } pb.st = null; }
+        const st = await SignalsmithStretch(ctx, { numberOfInputs: 0, outputChannelCount: [2] }), n = mix.length + SR, l = new Float32Array(n), r = new Float32Array(n), [ml, mr] = D.chans(mix);
+        l.set(ml); r.set(mr); await st.addBuffers([l, r]); st.connect(pb.master); pb.st = st; pb.stVer = ver;
+      } catch (e) { console.error(e); pb.stVer = ''; pb.st = null; }
       P.emit('busy:');
+      if (job !== pb.job) return;
+      if (!pb.st) { pb.speed = 1; P.emit('speed'); return P.play(from); }
     }
-    if (!pb.audioEl) { pb.audioEl = new Audio(); pb.audioEl.preservesPitch = true; }
-    const el = pb.audioEl;
-    if (el.src !== pb.url) el.src = pb.url;
-    el.preservesPitch = true;
-    el.volume = Math.min(1, pb.volume);
-    el.playbackRate = pb.speed;
-    await new Promise(r => { if (el.readyState >= 1) r(); else el.onloadedmetadata = () => r(); });
-    el.currentTime = from;
-    pb.playing = true;
-    await el.play();
-    el.onended = () => { pb.playing = false; P.playhead = 0; P.emit('transport'); };
-    P.emit('transport');
-    return;
+    const at = ctx.currentTime + 0.15;
+    pb.st.schedule({ output: at, active: true, input: from, rate: pb.speed, loopStart: looping || loopOn() ? L.a : 0, loopEnd: looping || loopOn() ? L.b : 0 });
+    Object.assign(pb, { mode: 'st', t0: at, from, playing: true, loop: loopOn() });
+    P.emit('transport'); return;
   }
-  pb.mode = 'ctx';
-  const when = ctx.currentTime + 0.04;
-  pb.nodes = buildGraph(ctx, pb.master, from, when);
-  pb.t0 = when; pb.from = from; pb.playing = true;
-  renderStamp++;
+  const when = Math.ceil((ctx.currentTime + 0.05) * SR) / SR;
+  from = q(from);
+  pb.live = {};
+  pb.nodes = buildGraph(ctx, pb.master, from, when, loopOn() ? L.b : null, pb.live);
+  Object.assign(pb, { mode: 'ctx', t0: when, from, playing: true, next: null, loop: loopOn() });
   P.emit('transport');
 };
+// change volume, balance, mute or solo while the music plays, without a hiccup
+P.liveMix = function () {
+  if (!pb.playing) return;
+  if (pb.mode === 'st') { P.play(P.position()); return; }
+  const on = audibleTracks();
+  for (const t of P.S.tracks) for (const n of pb.live[t.id] || []) { n.v.gain.setTargetAtTime(on.includes(t) ? t.vol : 0, pb.ctx.currentTime, 0.015); n.pan.pan.setTargetAtTime(t.pan || 0, pb.ctx.currentTime, 0.015); }
+};
 P.stop = function (silent) {
-  if (pb.mode === 'el' && pb.audioEl) { pb.audioEl.pause(); }
+  pb.job++;
+  if (pb.playing) P.playhead = Math.max(0, Math.min(P.position(), P.end()));
+  if (pb.st && pb.mode === 'st') { try { pb.st.schedule({ output: pb.ctx.currentTime, active: false }); } catch (e) { /* not started */ } }
   for (const n of pb.nodes) { try { n.stop(); } catch (e) { /* already stopped */ } }
-  pb.nodes = [];
-  if (pb.playing) P.playhead = Math.max(0, P.position());
-  pb.playing = false;
+  pb.nodes = []; pb.next = null; pb.playing = false;
   if (!silent) P.emit('transport');
 };
 P.toggle = function () { if (pb.playing) P.stop(); else P.play(); };
@@ -319,10 +409,17 @@ P.seek = function (t) {
 // called each animation frame
 P.tick = function () {
   if (!pb.playing) return;
-  const pos = P.position();
-  const L = P.S.loop;
-  if (L.on && L.b - L.a > 0.2 && pos >= L.b) { P.play(L.a); return; }
-  if (pos >= P.end() + 0.05 && pb.mode === 'ctx') { P.stop(true); P.playhead = 0; P.emit('transport'); }
+  const now = pb.ctx.currentTime, L = P.S.loop;
+  if (pb.mode === 'ctx' && pb.loop) {
+    const span = L.b - L.a;
+    if (!pb.next && pb.t0 + (L.b - pb.from) - now < 0.5) { // line up the next pass exactly on the beat
+      const at = Math.round((pb.t0 + (L.b - pb.from)) * SR) / SR;
+      pb.nodes.push(...buildGraph(pb.ctx, pb.master, q(L.a), at, L.b, pb.live)); pb.next = at;
+    }
+    if (pb.next && now >= pb.next) { pb.t0 = pb.next; pb.from = L.a; pb.next = null; if (pb.nodes.length > 400) pb.nodes = pb.nodes.slice(-200); }
+    void span; return;
+  }
+  if (!pb.loop && P.position() >= P.end() + 0.05) { P.stop(true); P.playhead = 0; P.emit('transport'); }
 };
 P.meter = function () {
   if (!pb.analyser || !pb.playing) return 0;
@@ -372,7 +469,8 @@ P.deserialize = async function (bytes) {
     P.buffers.set(tb.id, D.fromArrays(L, R));
     await D.tick();
   }
-  P.S = meta.state;
+  P.S = Object.assign(P.blank(), meta.state);
+  if (P.S.beat && !P.S.beat.t) P.S.beat = null; // made with an older Wavly: listen again
   P.sel = { a: 0, b: 0 }; P.targets = []; P.playhead = 0;
   P.resetHistory('Opened project');
   P.setDirty(false);
@@ -412,7 +510,7 @@ P.paste = function (at) {
     for (const c of ct.clips) t.clips.push({ id: nid('c'), buf: c.buf, off: c.off, dur: c.dur, start: at + c.rel, name: c.name });
     t.clips.sort((x, y) => x.start - y.start);
   });
-  P.shiftMarkers(at, cb.dur);
+  P.remap([{ a: 0, b: at, to: 0, k: 1 }, { a: at, b: 1e6, to: at + cb.dur, k: 1 }]);
   return true;
 };
 

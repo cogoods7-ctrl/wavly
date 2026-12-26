@@ -1,5 +1,5 @@
 // Wavly — safe bridge between the app UI and Windows (file dialogs, saving, speech)
-const { contextBridge, ipcRenderer, webUtils } = require('electron');
+const { contextBridge, ipcRenderer, webUtils, webFrame } = require('electron');
 const { pathToFileURL } = require('url');
 
 contextBridge.exposeInMainWorld('native', {
@@ -17,5 +17,12 @@ contextBridge.exposeInMainWorld('native', {
   openExternal: (u) => ipcRenderer.invoke('open-external', u),
   pathForFile: (f) => { try { return webUtils.getPathForFile(f) || ''; } catch { return ''; } },
   fileUrl: (p) => pathToFileURL(p).href,
+  setZoom: (z) => webFrame.setZoomFactor(Math.max(0.7, Math.min(1.6, z))),
+  autosave: (d) => ipcRenderer.invoke('autosave:write', d),
+  autosaveRead: (full) => ipcRenderer.invoke('autosave:read', full),
+  autosaveClear: () => ipcRenderer.invoke('autosave:clear'),
+  checkUpdate: () => ipcRenderer.invoke('update:check'),
+  onSaveAndQuit: (cb) => ipcRenderer.on('save-and-quit', () => cb()),
+  quit: () => ipcRenderer.send('quit-now'),
   onOpenPath: (cb) => ipcRenderer.on('open-path', (_e, p) => cb(p))
 });

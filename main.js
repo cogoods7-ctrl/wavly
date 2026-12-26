@@ -1,5 +1,5 @@
 // Wavly — Electron main process
-const { app, BrowserWindow, ipcMain, dialog, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, session, shell, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -64,15 +64,13 @@ function createWindow() {
   win.on('close', (e) => {
     if (!dirty) return;
     const choice = dialog.showMessageBoxSync(win, {
-      type: 'warning',
-      buttons: ['Quit without saving', 'Cancel'],
-      defaultId: 1,
-      cancelId: 1,
-      title: 'Unsaved changes',
-      message: 'You have unsaved changes.',
-      detail: 'If you quit now, your latest edits will be lost. Use File > Save Project (Ctrl+S) to keep them.'
+      type: 'question', buttons: ['Save and close', 'Close without saving', 'Cancel'], defaultId: 0, cancelId: 2, noLink: true,
+      title: 'Save your work?', message: 'Do you want to save this project before you close Wavly?',
+      detail: 'Saving keeps every track and edit, so you can come back to it later.'
     });
-    if (choice !== 0) e.preventDefault();
+    if (choice === 1) { clearAuto(); return; }
+    e.preventDefault();
+    if (choice === 0) win.webContents.send('save-and-quit');
   });
   win.on('closed', () => { win = null; });
 }
@@ -174,4 +172,30 @@ ipcMain.handle('tts', async (_e, words) => {
   }
   fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
   return results.every(r => r) ? results : null;
+});
+
+// ---------- Background safety copy ----------
+const autoPath = () => path.join(app.getPath('userData'), 'autosave.wavly');
+function clearAuto() { try { fs.rmSync(autoPath(), { force: true }); } catch { /* nothing to clear */ } }
+ipcMain.handle('autosave:write', async (_e, data) => { const t = autoPath() + '.tmp'; await fs.promises.writeFile(t, Buffer.from(data)); await fs.promises.rename(t, autoPath()); return true; });
+ipcMain.handle('autosave:read', async (_e, full) => {
+  try {
+    const b = await fs.promises.readFile(autoPath());
+    if (full) return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+    const meta = JSON.parse(b.subarray(10, 10 + b.readUInt32LE(6)).toString('utf8'));
+    return { name: meta.state.name || 'your song' };
+  } catch { return null; }
+});
+ipcMain.handle('autosave:clear', () => clearAuto());
+ipcMain.on('quit-now', () => { dirty = false; if (win) win.close(); });
+
+// ---------- Is there a newer version? (asks GitHub; sends nothing about the user) ----------
+ipcMain.handle('update:check', async () => {
+  try {
+    const r = await net.fetch('https://api.github.com/repos/cogoods7-ctrl/wavly/releases/latest', { headers: { Accept: 'application/vnd.github+json' } });
+    if (!r.ok) return null;
+    const v = String((await r.json()).tag_name || '').replace(/^v/, ''), num = x => x.split('.').map(n => parseInt(n, 10) || 0), a = num(v), b = num(app.getVersion());
+    for (let i = 0; i < 3; i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0) ? { version: v, url: 'https://github.com/cogoods7-ctrl/wavly/releases/latest/download/Wavly-Setup.exe' } : null;
+  } catch { /* offline is fine */ }
+  return null;
 });

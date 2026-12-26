@@ -244,12 +244,41 @@ D.varispeed = function (buf, ratio, outLen) {
   return D.fromArrays(Y0, Y1);
 };
 
-// Pitch shift in semitones without changing length
-D.pitch = async function (buf, semis, onProgress) {
+// ---------- High-quality stretch (Signalsmith Stretch) ----------
+D.wsola = D.stretch;
+// the result must carry about as much sound as what went in, all the way through
+function healthy(o, src) { for (let i = 0; i < 6; i++) { const a = D.rmsDb(src, src.duration * i / 6, src.duration * (i + 1) / 6), b = D.rmsDb(o, o.duration * i / 6, o.duration * (i + 1) / 6); if (!(b > a - 14) && a > -55) return false; } return true; }
+async function proStretch(buf, outLen, points, semis) {
+  const ctx = new OfflineAudioContext(2, outLen, SR);
+  const node = await SignalsmithStretch(ctx, { numberOfInputs: 0, outputChannelCount: [2] });
+  node.connect(ctx.destination);
+  const [l, r] = D.chans(buf), n = buf.length + SR, L = new Float32Array(n), R = new Float32Array(n); // a second of air so the tail isn't chopped
+  L.set(l); R.set(r);
+  await node.addBuffers([L, R]);
+  for (const p of points) await node.schedule({ output: p.out, input: p.in, rate: p.rate, semitones: semis || 0, active: true });
+  return await ctx.startRendering();
+}
+// rate: a number, or a function of position 0..1 (for gradual speed changes)
+D.stretch = async function (buf, rate, onProgress) {
+  if (typeof SignalsmithStretch === 'undefined' || buf.length < 8192) return D.wsola(buf, rate, onProgress);
+  const fn = typeof rate === 'number' ? () => rate : rate;
+  const steps = typeof rate === 'number' ? 1 : Math.max(8, Math.min(200, Math.round(buf.duration * 4)));
+  const pts = []; let out = 0;
+  for (let i = 0; i < steps; i++) { const r = fn((i + 0.5) / steps); pts.push({ in: i * buf.duration / steps, out, rate: r }); out += buf.duration / steps / r; }
+  try {
+    const o = await proStretch(buf, Math.max(1, Math.round(out * SR)), pts, 0);
+    if (!healthy(o, buf)) throw new Error('silent');
+    return o;
+  } catch (e) { console.warn('stretch fallback', e); return D.wsola(buf, rate, onProgress); }
+};
+D.pitch = async function (buf, semis) {
   if (!semis) return buf;
-  const r = Math.pow(2, semis / 12);
-  const st = await D.stretch(buf, 1 / r, onProgress);
-  return D.varispeed(st, 0, buf.length);
+  try {
+    if (typeof SignalsmithStretch === 'undefined' || buf.length < 8192) throw new Error('short');
+    const o = await proStretch(buf, buf.length, [{ in: 0, out: 0, rate: 1 }], semis);
+    if (!healthy(o, buf)) throw new Error('silent');
+    return o;
+  } catch (e) { const r = Math.pow(2, semis / 12); return D.varispeed(await D.wsola(buf, 1 / r), 0, buf.length); }
 };
 
 // ---------- Biquad filters (RBJ cookbook) ----------
@@ -309,6 +338,9 @@ D.EQ_PRESETS = {
   'remove rumble': [{ type: 'highpass', f: 45, q: 0.7 }],
   'muffled': [{ type: 'lowpass', f: 700, q: 0.8 }, { type: 'lowpass', f: 900, q: 0.6 }],
   'underwater': [{ type: 'lowpass', f: 450, q: 1.2 }, { type: 'lowpass', f: 600, q: 0.7 }],
+  'clear the mud': [{ type: 'peaking', f: 280, q: 0.8, g: -4.5 }, { type: 'highshelf', f: 5000, g: 3 }],
+  'softer highs': [{ type: 'highshelf', f: 5000, g: -4 }],
+  'harder beat': [{ type: 'peaking', f: 65, q: 0.9, g: 5 }, { type: 'peaking', f: 3800, q: 1.1, g: 2.5 }],
   'radio': [{ type: 'highpass', f: 400, q: 0.8 }, { type: 'lowpass', f: 3200, q: 0.8 }, { type: 'peaking', f: 1500, q: 1, g: 4 }],
   'telephone': [{ type: 'highpass', f: 500, q: 1 }, { type: 'lowpass', f: 2800, q: 1 }, { type: 'highpass', f: 500, q: 1 }]
 };
@@ -441,21 +473,78 @@ D.echo = function (buf, delaySec = 0.35, feedback = 0.4, mix = 0.35) {
   return D.limit(D.fromArrays(L, R), -1);
 };
 
-// ---------- Vocal reduction (center-channel cancel, keeps bass) ----------
+// Stop on a beat and let the last hit ring out, like a real ending
+D.ringOut = async function (buf, tail = 2.2) {
+  const send = D.slice(buf, Math.max(0, buf.duration - 0.35), buf.duration), ir = D.impulse(tail, 3.2), n = buf.length, len = n + Math.round(tail * SR);
+  const ctx = new OfflineAudioContext(2, len, SR);
+  const dry = ctx.createBufferSource(); dry.buffer = D.fade(buf, 0, 0.02, 'linear'); dry.connect(ctx.destination); dry.start(0);
+  const s = ctx.createBufferSource(); s.buffer = D.fade(send, 0.2, 0.02, 'linear');
+  const c = ctx.createConvolver(); c.buffer = ir; const g = ctx.createGain(); g.gain.value = 0.9; s.connect(c); c.connect(g); g.connect(ctx.destination); s.start(Math.max(0, buf.duration - 0.35));
+  return D.fade(D.limit(await ctx.startRendering(), -1), 0, 0.4);
+};
+
+// Ride the volume like a sound engineer: lift quiet passages, ease loud ones
+D.level = function (buf, amount = 0.65) {
+  const m = D.mono(buf), H = Math.round(0.25 * SR), n = Math.ceil(m.length / H), db = new Float32Array(n);
+  for (let i = 0; i < n; i++) { let s = 0, c = 0; for (let k = i * H; k < Math.min(m.length, (i + 1) * H); k += 2) { s += m[k] * m[k]; c++; } db[i] = 10 * Math.log10(s / Math.max(1, c) + 1e-9); }
+  const loud = Array.from(db).filter(x => x > -50).sort((a, b) => a - b), ref = loud.length ? loud[Math.floor(loud.length * 0.6)] : -20;
+  const g = new Float32Array(n), W = 7;
+  for (let i = 0; i < n; i++) { let s = 0, w = 0; for (let k = -W; k <= W; k++) { const j = Math.min(n - 1, Math.max(0, i + k)); if (db[j] < -50) continue; const q = 1 - Math.abs(k) / (W + 1); s += db[j] * q; w += q; } const cur = w ? s / w : ref; g[i] = w ? Math.max(-7, Math.min(8, (ref - cur) * amount)) : 0; }
+  const [L, R] = D.copyArrays(buf);
+  for (let i = 0; i < L.length; i++) { const p = i / H - 0.5, a = Math.max(0, Math.min(n - 1, Math.floor(p))), b = Math.min(n - 1, a + 1), f = Math.max(0, Math.min(1, p - a)), v = Math.pow(10, (g[a] * (1 - f) + g[b] * f) / 20); L[i] *= v; R[i] *= v; }
+  return D.limit(D.fromArrays(L, R), -1);
+};
+// Listen for obvious tone problems; returns a gentle EQ and a plain-English reason
+D.toneCheck = function (buf) {
+  const m = D.mono(buf), e = (lo, hi) => { let x = D.biquadArr(m, D.biquadCoefs('highpass', lo)); x = D.biquadArr(x, D.biquadCoefs('lowpass', hi)); let s = 0; for (let i = 0; i < x.length; i += 2) s += x[i] * x[i]; return 10 * Math.log10(s / (x.length / 2) + 1e-12); };
+  const mid = e(500, 2000), low = e(40, 130) - mid, mud = e(200, 450) - mid, hi = e(5000, 14000) - mid, eq = [], why = [];
+  if (hi < -24) { eq.push({ type: 'highshelf', f: 4500, g: Math.min(5, (-24 - hi) * 0.5 + 1.5) }); why.push('brightened a dull recording'); }
+  if (hi > -3) { eq.push({ type: 'highshelf', f: 6000, g: -2.5 }); why.push('softened harsh highs'); }
+  if (low > 14) { eq.push({ type: 'lowshelf', f: 110, g: -3 }); why.push('tamed boomy bass'); }
+  if (low < -9) { eq.push({ type: 'lowshelf', f: 110, g: 3.5 }); why.push('filled out thin bass'); }
+  if (mud > 9) { eq.push({ type: 'peaking', f: 300, q: 0.9, g: -2.5 }); why.push('cleared up muddiness'); }
+  return { eq, why, low, mud, hi };
+};
+D.finish = function (buf, eq, gainDb) { let o = eq && eq.length ? D.filter(buf, eq) : buf; return D.limit(D.gain(o, D.dbToGain(gainDb)), -1); };
+D.gainLimit = function (buf, g) { const o = D.gain(buf, g); return g > 1 && D.peak(o) > 0.97 ? D.limit(o, -0.5) : o; };
+D.eqLimit = function (buf, f) { const o = D.filter(buf, f); return D.peak(o) > 0.97 ? D.limit(o, -1) : o; };
+
+// ---------- Vocal reduction ----------
+/* Works on each pitch separately: sound that sits dead-centre in the stereo picture is treated as voice and
+   turned down, while bass, drum hits and anything panned to the sides is left alone. */
 D.vocalReduce = function (buf, strength = 1) {
-  const [L, R] = D.chans(buf), n = L.length;
-  const mid = new Float32Array(n);
-  for (let i = 0; i < n; i++) mid[i] = (L[i] + R[i]) * 0.5;
-  const lp = D.biquadCoefs('lowpass', 160, 0.707);
-  const low = D.biquadArr(D.biquadArr(mid, lp), lp);
-  const hp = D.biquadCoefs('highpass', 9000, 0.707);
-  const air = D.biquadArr(mid, hp);
+  const [L, R] = D.chans(buf), n = L.length, N = 4096, H = 1024, K = N / 2;
+  const fft = window.Analysis.makeFFT(N), win = new Float32Array(N);
+  for (let i = 0; i < N; i++) win[i] = Math.sqrt(0.5 - 0.5 * Math.cos(2 * Math.PI * i / N));
   const oL = new Float32Array(n), oR = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    const side = (L[i] - R[i]) * 0.5 * 1.35;
-    const rl = side + low[i] + air[i] * 0.3, rr = -side + low[i] + air[i] * 0.3;
-    oL[i] = rl * strength + L[i] * (1 - strength);
-    oR[i] = rr * strength + R[i] * (1 - strength);
+  const re = new Float32Array(N), im = new Float32Array(N);
+  const slow = new Float32Array(K + 1), band = new Float32Array(K + 1), cs = new Float64Array(K + 2), ss = new Float64Array(K + 2), mag = new Float32Array(K + 1), g = new Float32Array(K + 1), prev = new Float32Array(K + 1);
+  for (let k = 0; k <= K; k++) { const f = k * SR / N; band[k] = f < 110 ? 0 : f < 180 ? (f - 110) / 70 : f < 9000 ? 1 : f < 13000 ? (13000 - f) / 4000 : 0; }
+  for (let p = -N + H; p < n; p += H) {
+    for (let i = 0; i < N; i++) { const q = p + i, w = win[i]; re[i] = q >= 0 && q < n ? L[q] * w : 0; im[i] = q >= 0 && q < n ? R[q] * w : 0; }
+    fft(re, im);
+    for (let k = 0; k <= K; k++) {
+      const j = (N - k) % N;
+      const lr = (re[k] + re[j]) / 2, li = (im[k] - im[j]) / 2, rr = (im[k] + im[j]) / 2, ri = (re[j] - re[k]) / 2;
+      const pl = lr * lr + li * li, pr = rr * rr + ri * ri, cr = lr * rr + li * ri;
+      const sim = Math.max(0, 2 * cr / (pl + pr + 1e-12));     // 1 = dead centre
+      mag[k] = Math.sqrt(pl + pr);
+      g[k] = Math.min(1, Math.max(0, (sim - 0.35) / 0.5));
+    }
+    for (let k = 0; k <= K; k++) { cs[k + 1] = cs[k] + mag[k]; ss[k + 1] = ss[k] + slow[k]; }
+    for (let k = 0; k <= K; k++) {
+      // drum hits are wide in pitch and sudden in time — protect them
+      const a = Math.max(0, k - 60), b = Math.min(K, k + 60), now = cs[b + 1] - cs[a], was = ss[b + 1] - ss[a];
+      const drum = Math.min(1, Math.max(0, (now / (was + 1e-9) - 1.7) / 1.6));
+      slow[k] = 0.72 * slow[k] + 0.28 * mag[k];
+      const cut = band[k] * strength * g[k] * (1 - 0.75 * drum);
+      const gain = Math.max(0.03, 1 - cut);
+      prev[k] = gain < prev[k] ? 0.4 * prev[k] + 0.6 * gain : 0.65 * prev[k] + 0.35 * gain;
+    }
+    for (let k = 0; k <= K; k++) { const v = prev[k]; re[k] *= v; im[k] *= v; if (k && k < K) { re[N - k] *= v; im[N - k] *= v; } }
+    // inverse FFT by swapping parts
+    fft(im, re);
+    for (let i = 0; i < N; i++) { const q = p + i; if (q >= 0 && q < n) { const w = win[i] / N / 2; oL[q] += re[i] * w; oR[q] += im[i] * w; } }
   }
   return D.fromArrays(oL, oR);
 };
@@ -605,6 +694,41 @@ D.SFX = {
     const o = ctx.createOscillator(); o.type = 'square'; o.frequency.setValueAtTime(2400, 0); o.frequency.exponentialRampToValueAtTime(120, s);
     const g = ctx.createGain(); g.gain.setValueAtTime(0.5, 0); g.gain.exponentialRampToValueAtTime(0.001, s);
     o.connect(g); g.connect(out); o.start();
+  }) },
+  thunder: { label: 'Thunder', sec: 4.5, make: () => synth(4.5, (ctx, out, s) => {
+    [0, 0.35, 0.9, 1.7].forEach((t, i) => {
+      const n = ctx.createBufferSource(); n.buffer = noiseBuf(ctx, s);
+      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.setValueAtTime(i ? 420 : 3500, t); lp.frequency.exponentialRampToValueAtTime(90, t + (i ? 1.6 : 0.7));
+      const g = ctx.createGain(); g.gain.setValueAtTime(0, 0); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime([1, 0.8, 0.9, 0.6][i], t + 0.04 + i * 0.08); g.gain.exponentialRampToValueAtTime(0.001, Math.min(s, t + 2.6));
+      n.connect(lp); lp.connect(g); g.connect(out); n.start();
+    });
+  }) },
+  glass: { label: 'Glass break', sec: 1.6, make: () => synth(1.6, (ctx, out, s) => {
+    const n = ctx.createBufferSource(); n.buffer = noiseBuf(ctx, 0.3);
+    const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 3500;
+    const g = ctx.createGain(); g.gain.setValueAtTime(0.9, 0); g.gain.exponentialRampToValueAtTime(0.001, 0.2); n.connect(hp); hp.connect(g); g.connect(out); n.start();
+    for (let i = 0; i < 38; i++) {
+      const t = Math.pow(Math.random(), 2) * 0.9, o = ctx.createOscillator(); o.frequency.value = 2200 + Math.random() * 7500;
+      const q = ctx.createGain(); q.gain.setValueAtTime(0, 0); q.gain.setValueAtTime(0.16 * (1 - t), t); q.gain.exponentialRampToValueAtTime(0.0005, t + 0.06 + Math.random() * 0.3);
+      const p = ctx.createStereoPanner(); p.pan.value = Math.random() * 1.6 - 0.8; o.connect(q); q.connect(p); p.connect(out); o.start(t); o.stop(Math.min(s, t + 0.5));
+    }
+  }) },
+  heartbeat: { label: 'Heartbeat', sec: 3.2, make: () => synth(3.2, (ctx, out) => {
+    [0, 0.28, 1.05, 1.33, 2.1, 2.38].forEach((t, i) => {
+      const o = ctx.createOscillator(); o.frequency.setValueAtTime(i % 2 ? 62 : 74, t); o.frequency.exponentialRampToValueAtTime(38, t + 0.16);
+      const g = ctx.createGain(); g.gain.setValueAtTime(0, 0); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(i % 2 ? 0.7 : 1, t + 0.015); g.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+      o.connect(g); g.connect(out); o.start(t); o.stop(t + 0.3);
+    });
+  }) },
+  applause: { label: 'Applause', sec: 5, make: () => synth(5, (ctx, out, s) => {
+    const len = Math.round(s * SR), b = ctx.createBuffer(2, len, SR);
+    for (let c = 0; c < 2; c++) { const d = b.getChannelData(c); for (let k = 0; k < 1500; k++) { const p = Math.random() * len | 0, a = 0.2 + Math.random() * 0.8, dec = 180 + Math.random() * 380; for (let i = 0; i < 1800 && p + i < len; i++) d[p + i] += (Math.random() * 2 - 1) * a * Math.exp(-i / dec); } }
+    const n = ctx.createBufferSource(); n.buffer = b; const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1500; bp.Q.value = 0.5;
+    const g = ctx.createGain(); g.gain.setValueAtTime(0.001, 0); g.gain.linearRampToValueAtTime(1, 0.7); g.gain.setValueAtTime(1, 3); g.gain.linearRampToValueAtTime(0, s); n.connect(bp); bp.connect(g); g.connect(out); n.start();
+  }) },
+  drumroll: { label: 'Drum roll', sec: 3, make: () => synth(3, (ctx, out, s) => {
+    for (let t = 0; t < s - 0.35; t += 0.045) { const n = ctx.createBufferSource(); n.buffer = noiseBuf(ctx, 0.09); const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1900; bp.Q.value = 0.6; const g = ctx.createGain(); const v = 0.25 + 0.55 * t / s; g.gain.setValueAtTime(v * (0.85 + Math.random() * 0.3), t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.085); n.connect(bp); bp.connect(g); g.connect(out); n.start(t); }
+    const n = ctx.createBufferSource(); n.buffer = noiseBuf(ctx, 0.5); const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 2500; const g = ctx.createGain(); g.gain.setValueAtTime(1, s - 0.35); g.gain.exponentialRampToValueAtTime(0.001, s); n.connect(hp); hp.connect(g); g.connect(out); n.start(s - 0.35);
   }) },
   click: { label: 'Woodblock', sec: 0.15, make: () => synth(0.15, (ctx, out) => {
     const o = ctx.createOscillator(); o.frequency.value = 1250;
